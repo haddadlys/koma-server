@@ -26,6 +26,8 @@
             version = "0.4.0";
             src = pkgs.lib.cleanSource ./.;
             cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.zstd ];
             cargoBuildFlags = [
               "--manifest-path"
               "app/Cargo.toml"
