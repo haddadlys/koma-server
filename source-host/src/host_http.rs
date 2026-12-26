@@ -14,6 +14,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use suwayomi_config::ServerConfig;
 
 use super::http_pool::{solver_http_client, tuned_client};
+use super::net_guard::NetGuard;
 
 const ERROR_CODES: [u16; 2] = [403, 503];
 const SERVER_CHECK: [&str; 2] = ["cloudflare-nginx", "cloudflare"];
@@ -227,6 +228,7 @@ pub struct HostHttp {
     cookie_jar: Arc<Store>,
     default_agent: String,
     config: Option<Arc<ServerConfig>>,
+    guard: NetGuard,
     inflight: StdMutex<HashMap<String, InflightEntry>>,
     next_inflight_id: AtomicU64,
     solver_lock: AsyncMutex<()>,
@@ -244,10 +246,34 @@ impl HostHttp {
         Self::with_persistence(user_agent, config, None)
     }
 
+    #[doc(hidden)]
+    pub fn unrestricted(user_agent: &str) -> Result<Self, SourceError> {
+        Self::unrestricted_with_config(user_agent, None)
+    }
+
+    #[doc(hidden)]
+    pub fn unrestricted_with_config(
+        user_agent: &str,
+        config: Option<Arc<ServerConfig>>,
+    ) -> Result<Self, SourceError> {
+        let guard = NetGuard::unrestricted(config.clone());
+        Self::build(user_agent, config, None, guard)
+    }
+
     pub fn with_persistence(
         user_agent: &str,
         config: Option<Arc<ServerConfig>>,
         cookie_store_path: Option<std::path::PathBuf>,
+    ) -> Result<Self, SourceError> {
+        let guard = NetGuard::new(config.clone());
+        Self::build(user_agent, config, cookie_store_path, guard)
+    }
+
+    fn build(
+        user_agent: &str,
+        config: Option<Arc<ServerConfig>>,
+        cookie_store_path: Option<std::path::PathBuf>,
+        guard: NetGuard,
     ) -> Result<Self, SourceError> {
         let cookie_jar = Arc::new(Store::load(cookie_store_path)?);
         let client = tuned_client()
@@ -255,6 +281,8 @@ impl HostHttp {
             .read_timeout(Duration::from_secs(60))
             .user_agent(user_agent)
             .cookie_provider(Arc::clone(&cookie_jar))
+            .dns_resolver(Arc::new(guard.clone()))
+            .redirect(guard.redirect_policy())
             .build()
             .map_err(|error| SourceError::Other(error.to_string()))?;
         Ok(Self {
@@ -262,6 +290,7 @@ impl HostHttp {
             cookie_jar,
             default_agent: user_agent.to_owned(),
             config,
+            guard,
             inflight: StdMutex::new(HashMap::new()),
             next_inflight_id: AtomicU64::new(1),
             solver_lock: AsyncMutex::new(()),
@@ -275,6 +304,7 @@ impl HostHttp {
         let parsed = url::Url::parse(&url).map_err(|_| SourceError::Io {
             host_unreachable: false,
         })?;
+        self.guard.check(&parsed).map_err(SourceError::Other)?;
         let agent = parsed
             .host_str()
             .and_then(|host| self.cookie_jar.agent(host));
@@ -1002,7 +1032,7 @@ mod tests {
     async fn disabled_returns_error_with_host() {
         let (base_url, state) = start_mock_server(SolverMode::Solve, Duration::ZERO).await;
         let (config, dir) = temp_config();
-        let http = HostHttp::with_config("InitialAgent/1.0", Some(config)).unwrap();
+        let http = HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(config)).unwrap();
         let err = http
             .send(Request::get(format!("{base_url}/protected")))
             .await
@@ -1030,7 +1060,7 @@ mod tests {
             .unwrap();
         config.set("flareSolverrSessionTtl", &json!(20)).unwrap();
 
-        let http = HostHttp::with_config("InitialAgent/1.0", Some(config)).unwrap();
+        let http = HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(config)).unwrap();
         let first = http
             .send(Request::get(format!("{base_url}/protected")))
             .await
@@ -1067,7 +1097,8 @@ mod tests {
         config.set("flareSolverrEnabled", &json!(true)).unwrap();
         config.set("flareSolverrUrl", &json!(base_url)).unwrap();
 
-        let http = Arc::new(HostHttp::with_config("InitialAgent/1.0", Some(config)).unwrap());
+        let http =
+            Arc::new(HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(config)).unwrap());
         let url = format!("{base_url}/protected");
         let (first, second) = tokio::join!(
             http.send(Request::get(url.clone())),
@@ -1100,7 +1131,8 @@ mod tests {
             config
                 .set("flareSolverrAsResponseFallback", &json!(fallback))
                 .unwrap();
-            let http = HostHttp::with_config("InitialAgent/1.0", Some(config)).unwrap();
+            let http =
+                HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(config)).unwrap();
             let url = format!("{base_url}/protected");
             let request = if post {
                 Request::post(url, b"a=b".to_vec())
@@ -1137,7 +1169,7 @@ mod tests {
             .set("flareSolverrAsResponseFallback", &json!(true))
             .unwrap();
 
-        let http = HostHttp::with_config("InitialAgent/1.0", Some(config)).unwrap();
+        let http = HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(config)).unwrap();
         let response = http
             .send(Request::get(format!("{base_url}/protected")))
             .await
@@ -1160,7 +1192,7 @@ mod tests {
             .set("flareSolverrAsResponseFallback", &json!(false))
             .unwrap();
 
-        let http = HostHttp::with_config("InitialAgent/1.0", Some(config)).unwrap();
+        let http = HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(config)).unwrap();
         let response = http
             .send(Request::get(format!("{base_url}/protected")))
             .await
@@ -1179,7 +1211,9 @@ mod tests {
         let (config, dir) = temp_config();
         config.set("flareSolverrUrl", &json!(base_url)).unwrap();
 
-        let http = HostHttp::with_config("InitialAgent/1.0", Some(Arc::clone(&config))).unwrap();
+        let http =
+            HostHttp::unrestricted_with_config("InitialAgent/1.0", Some(Arc::clone(&config)))
+                .unwrap();
         let err = http
             .send(Request::get(format!("{base_url}/protected")))
             .await

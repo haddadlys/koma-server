@@ -30,12 +30,22 @@ async fn fixture(hits: Arc<AtomicUsize>) -> String {
     format!("http://{addr}")
 }
 
+fn local_config(dir: &std::path::Path) -> Arc<suwayomi_config::ServerConfig> {
+    let key = format!("{}extensionPrivateHosts", suwayomi_config::PREFIX);
+    let hosts = std::collections::HashMap::from([(key, "[\"127.0.0.1\"]".to_owned())]);
+    Arc::new(suwayomi_config::ServerConfig::open(dir, hosts).unwrap())
+}
+
 #[tokio::test]
 async fn http_persists_and_clears_live_cookies_and_agents() {
     let dir = tempfile::tempdir().unwrap();
+    let config = local_config(dir.path());
     let path = dir.path().join("state/cookies.json");
     let base = fixture(Arc::default()).await;
-    let open = || HostHttp::with_persistence("default", None, Some(path.clone())).unwrap();
+    let open = || {
+        HostHttp::with_persistence("default", Some(Arc::clone(&config)), Some(path.clone()))
+            .unwrap()
+    };
     let http = open();
     http.send(Request::get(format!("{base}/seed")))
         .await
@@ -55,7 +65,7 @@ async fn http_persists_and_clears_live_cookies_and_agents() {
 async fn disabled_does_not_start_browser() {
     let view = CdpWebView::new(
         WebViewConfig::default(),
-        Arc::new(HostHttp::new("default").unwrap()),
+        Arc::new(HostHttp::unrestricted("default").unwrap()),
     );
     assert!(view.open(OpenOptions::default()).await.is_err());
     assert!(!view.browser.running().await);
@@ -68,7 +78,12 @@ async fn webview_live() {
     let hits = Arc::new(AtomicUsize::new(0));
     let base = fixture(Arc::clone(&hits)).await;
     let http = Arc::new(
-        HostHttp::with_persistence("default", None, Some(dir.path().join("cookies.json"))).unwrap(),
+        HostHttp::with_persistence(
+            "default",
+            Some(local_config(dir.path())),
+            Some(dir.path().join("cookies.json")),
+        )
+        .unwrap(),
     );
     http.send(Request::get(format!("{base}/seed")))
         .await
@@ -219,7 +234,7 @@ async fn verify_html(session: &dyn suwayomi_source_api::WebViewSession, base: &s
 #[ignore = "requires WASM_WEBVIEW_COMPONENT"]
 async fn wasm_webview_component() {
     let path = std::path::PathBuf::from(std::env::var_os("WASM_WEBVIEW_COMPONENT").unwrap());
-    let http = Arc::new(HostHttp::new("Reader").unwrap());
+    let http = Arc::new(HostHttp::unrestricted("Reader").unwrap());
     let view = CdpWebView::new(WebViewConfig::default(), Arc::clone(&http));
     let registry = crate::SourceRegistry::<crate::WasmSource>::new();
     registry
@@ -268,7 +283,7 @@ async fn verify_capture(session: &dyn suwayomi_source_api::WebViewSession) {
 
 #[tokio::test]
 async fn reset_rejects_stale_browser_writes() {
-    let http = Arc::new(HostHttp::new("test").unwrap());
+    let http = Arc::new(HostHttp::unrestricted("test").unwrap());
     let view = CdpWebView::new(WebViewConfig::default(), Arc::clone(&http));
     let generation = http.generation();
     let base = fixture(Arc::default()).await;
@@ -288,7 +303,7 @@ async fn reset_rejects_stale_browser_writes() {
 #[tokio::test]
 #[ignore = "requires a local Chromium browser"]
 async fn webview_live_disable_and_reset_cancel_open_tabs() {
-    let http = Arc::new(HostHttp::new("test").unwrap());
+    let http = Arc::new(HostHttp::unrestricted("test").unwrap());
     let view = CdpWebView::new(
         WebViewConfig {
             enabled: true,
@@ -330,7 +345,7 @@ async fn webview_live_disable_and_reset_cancel_open_tabs() {
 async fn webview_live_cookie_updates_and_popups() {
     let hits = Arc::new(AtomicUsize::new(0));
     let base = fixture(Arc::clone(&hits)).await;
-    let http = Arc::new(HostHttp::new("test").unwrap());
+    let http = Arc::new(HostHttp::unrestricted("test").unwrap());
     let view = CdpWebView::new(
         WebViewConfig {
             enabled: true,
@@ -383,7 +398,7 @@ async fn webview_live_child_worker_cannot_bypass_fetch() {
             allow_private_networks: true,
             ..WebViewConfig::default()
         },
-        Arc::new(HostHttp::new("test").unwrap()),
+        Arc::new(HostHttp::unrestricted("test").unwrap()),
     );
     let session = view.open(OpenOptions::default()).await.unwrap();
     session

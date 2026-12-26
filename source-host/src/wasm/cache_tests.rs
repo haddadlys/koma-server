@@ -71,7 +71,7 @@ fn registry(root: &Path) -> SourceRegistry<WasmSource> {
     let registry = SourceRegistry::new();
     registry
         .set_wasm_webview(
-            Arc::new(HostHttp::new("test").unwrap()),
+            Arc::new(HostHttp::unrestricted("test").unwrap()),
             Arc::new(UnsupportedWebView {}),
             Some(root.join("cache")),
         )

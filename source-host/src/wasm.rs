@@ -1345,7 +1345,8 @@ mod tests {
     async fn component_cache_rechecks_replaced_file() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("component.wasm");
-        let host = Arc::new(WasmHost::new(Arc::new(HostHttp::new("test").unwrap())).unwrap());
+        let host =
+            Arc::new(WasmHost::new(Arc::new(HostHttp::unrestricted("test").unwrap())).unwrap());
         let bytes = b"\0asm\x0d\0\x01\0";
         let digest = Sha256::digest(bytes).into();
         tokio::fs::write(&path, bytes).await.unwrap();
@@ -1360,7 +1361,7 @@ mod tests {
         use crate::wasm_v4::wit::{HostSession, OpenOptions};
         use crate::webview::{CdpWebView, WebViewConfig};
 
-        let http = Arc::new(HostHttp::new("test").unwrap());
+        let http = Arc::new(HostHttp::unrestricted("test").unwrap());
         let view = Arc::new(CdpWebView::new(
             WebViewConfig {
                 enabled: true,

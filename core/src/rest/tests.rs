@@ -107,7 +107,7 @@ async fn rest_deps(
     RestDeps {
         browser: Arc::new(CdpWebView::new(
             WebViewConfig::default(),
-            Arc::new(HostHttp::new("test").unwrap()),
+            Arc::new(HostHttp::unrestricted("test").unwrap()),
         )),
         db: database,
         config: Arc::new(config),
@@ -525,7 +525,7 @@ async fn webview_ws_live_e2e() {
     .await;
     let root = tempfile::tempdir().unwrap();
     let mut deps = rest_deps(root.path(), None, &[], &[]).await;
-    let http = Arc::new(HostHttp::new("test").unwrap());
+    let http = Arc::new(HostHttp::unrestricted("test").unwrap());
     let browser = Arc::new(CdpWebView::new(
         WebViewConfig {
             enabled: true,

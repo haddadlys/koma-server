@@ -6,6 +6,7 @@ mod host_http;
 mod http_pool;
 mod jvm;
 pub mod jvm_runtime;
+mod net_guard;
 mod registry;
 
 #[cfg(test)]

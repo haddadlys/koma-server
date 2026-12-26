@@ -1,28 +1,7 @@
 use super::{Result, WebViewError};
+use crate::net_guard::is_private as blocked;
 use std::net::IpAddr;
 use url::{Host, Url};
-
-fn blocked(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-                || matches!(ip.octets(), [100, 64..=127, _, _] | [0, _, _, _])
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || ip.to_ipv4_mapped().is_some()
-        }
-    }
-}
 
 pub(super) fn blocked_peer(response: &serde_json::Value) -> bool {
     response["remoteIPAddress"].as_str().is_some_and(|address| {

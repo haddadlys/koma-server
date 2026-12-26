@@ -13,6 +13,7 @@ const EXTRA_SERVER_KEYS: &[&str] = &[
     "extensionHostJava",
     "extensionHostIdleMinutes",
     "extensionPreferWasm",
+    "extensionPrivateHosts",
 ];
 
 pub fn to_json(value: &HoconValue) -> Value {
