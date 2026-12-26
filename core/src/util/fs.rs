@@ -1,5 +1,8 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const REPLACE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = target
@@ -19,6 +22,7 @@ pub async fn write_atomic_async(target: PathBuf, bytes: Vec<u8>) -> io::Result<(
 }
 
 fn persist_atomic(mut temp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + REPLACE_TIMEOUT;
     let mut attempt = 0_u32;
     loop {
         match temp.persist(target) {
@@ -27,16 +31,14 @@ fn persist_atomic(mut temp: tempfile::NamedTempFile, target: &Path) -> io::Resul
                 if cfg!(windows)
                     && (persist_error.error.kind() == io::ErrorKind::PermissionDenied
                         || persist_error.error.raw_os_error() == Some(32))
-                    && attempt < 64 =>
+                    && Instant::now() < deadline =>
             {
-                attempt += 1;
+                attempt = attempt.saturating_add(1);
                 temp = persist_error.file;
                 if attempt <= 8 {
                     std::thread::yield_now();
                 } else {
-                    std::thread::sleep(std::time::Duration::from_millis(u64::from(
-                        (attempt - 8).min(5),
-                    )));
+                    std::thread::sleep(Duration::from_millis(u64::from((attempt - 8).min(5))));
                 }
             }
             Err(persist_error) => return Err(persist_error.error),
