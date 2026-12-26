@@ -170,6 +170,9 @@ fn basic_credentials_valid(deps: &RestDeps, headers: &HeaderMap) -> bool {
     let Some((username, password)) = credentials.split_once(':') else {
         return false;
     };
+    if username.is_empty() || password.is_empty() {
+        return false;
+    }
     let expected_user = deps.config.get_json("authUsername");
     let expected_password = deps.config.get_json("authPassword");
     expected_user.as_ref().and_then(|value| value.as_str()) == Some(username)

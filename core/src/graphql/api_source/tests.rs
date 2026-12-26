@@ -681,21 +681,38 @@ async fn extension_store_mutations() {
     .await;
     assert_eq!(fetch_ext_unauth["errors"][0]["message"], "Unauthorized");
 
-    let mut req = Request::new(
-        "mutation($file: Upload!) { installExternalExtension(input: { extensionFile: $file }) { extension { pkgName } } }",
-    );
-    req = req.variables(async_graphql::Variables::from_json(
-        serde_json::json!({ "file": null }),
-    ));
-    req.set_upload(
-        "variables.file",
-        UploadValue {
-            filename: "test.apk".to_owned(),
-            content_type: Some("application/vnd.android.package-archive".to_owned()),
-            content: axum::body::Bytes::from_static(b"fake"),
-        },
-    );
+    let upload = || {
+        let mut req = Request::new(
+            "mutation($file: Upload!) { installExternalExtension(input: { extensionFile: $file }) { extension { pkgName } } }",
+        );
+        req = req.variables(async_graphql::Variables::from_json(
+            serde_json::json!({ "file": null }),
+        ));
+        req.set_upload(
+            "variables.file",
+            UploadValue {
+                filename: "test.apk".to_owned(),
+                content_type: Some("application/vnd.android.package-archive".to_owned()),
+                content: axum::body::Bytes::from_static(b"fake"),
+            },
+        );
+        req
+    };
     let gql_ctx = GraphQLContext::new(Arc::clone(&db), admin_user());
+    let resp = schema
+        .execute(attach_request_data(upload(), gql_ctx.clone()))
+        .await;
+    assert!(resp.errors[0].message.contains("allowExternalExtensions"));
+    let config_dir = tempfile::tempdir().unwrap();
+    let config = crate::config::ServerConfig::open(
+        config_dir.path(),
+        std::collections::HashMap::from([(
+            format!("{}allowExternalExtensions", crate::config::PREFIX),
+            "true".to_owned(),
+        )]),
+    )
+    .unwrap();
+    let req = upload().data(Arc::new(config));
     let resp = schema.execute(attach_request_data(req, gql_ctx)).await;
     let val = serde_json::to_value(resp).unwrap();
     assert!(

@@ -1461,7 +1461,7 @@ async fn settings_update_all_applies_valid_values_only() {
     ]);
     settings::settings_update_all(&cfg, &values).unwrap();
     assert_eq!(cfg.get_json("port"), Some(json!(5000)));
-    assert_eq!(cfg.get_json("ip"), Some(json!("0.0.0.0")));
+    assert_eq!(cfg.get_json("ip"), Some(json!("127.0.0.1")));
     assert_eq!(cfg.get_json("downloadsPath"), Some(json!("")));
 }
 
@@ -1530,4 +1530,35 @@ fn persisted_secret_is_stored_once_and_reused() {
     assert_ne!(repaired, "bm90IDMyIGJ5dGVz");
     assert_eq!(repaired.len(), 44);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ui_login_admin_follows_the_configured_credentials() {
+    let db = crate::db::open(":memory:").await.unwrap();
+    let conn = crate::db::connect(&db).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ServerConfig::open(dir.path(), std::collections::HashMap::new()).unwrap();
+    let stored = async || {
+        let mut rows = conn
+            .query(
+                "SELECT username, password FROM useraccount WHERE id = 1",
+                (),
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        (row.get::<String>(0).unwrap(), row.get::<String>(1).unwrap())
+    };
+    super::admin::sync_builtin_admin(&conn, &cfg).await.unwrap();
+    assert!(bcrypt::verify(&stored().await.1, "password").await);
+    cfg.set("authUsername", &json!("me")).unwrap();
+    cfg.set("authPassword", &json!("long secret")).unwrap();
+    cfg.set("authMode", &json!("UI_LOGIN")).unwrap();
+    super::admin::sync_builtin_admin(&conn, &cfg).await.unwrap();
+    let (name, hash) = stored().await;
+    assert_eq!(name, "me");
+    assert!(bcrypt::verify(&hash, "long secret").await);
+    assert!(!bcrypt::verify(&hash, "password").await);
+    super::admin::sync_builtin_admin(&conn, &cfg).await.unwrap();
+    assert_eq!(stored().await.1, hash);
 }

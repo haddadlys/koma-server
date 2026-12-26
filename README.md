@@ -13,6 +13,7 @@
 - [Quickstart](#quickstart)
   - [Pre-built Binaries](#pre-built-binaries)
     - [Example settings](#example-settings)
+  - [Network access](#network-access)
   - [Docker](#docker)
     - [Docker Compose with a bind mount](#docker-compose-with-a-bind-mount)
     - [Rootless Podman](#rootless-podman)
@@ -99,7 +100,7 @@ No installer, no Java, nothing else to set up. Grab one file, run it, read manga
 Good to know:
 
 - Keep the Koma window open while you read; closing it stops the server.
-- Want to read on your phone or tablet? Open `http://<your-computer's-IP>:4567` from any device on the same Wi-Fi, or use [Mihon](https://mihon.app) with the [Suwayomi extension](https://github.com/Suwayomi/tachiyomi-extension).
+- Want to read on your phone or tablet? First follow [Network access](#network-access), then open `http://<your-computer's-IP>:4567` from any device on the same Wi-Fi, or use [Mihon](https://mihon.app) with the [Suwayomi extension](https://github.com/Suwayomi/tachiyomi-extension).
 - Your library and settings live in `%LOCALAPPDATA%\Tachidesk` (Windows), `~/Library/Application Support/Tachidesk` (Mac) or `~/.local/share/Tachidesk` (Linux), so an existing Suwayomi setup is picked up as is.
 - Don't want the browser to pop up every time? Set `server.initialOpenInBrowserEnabled = false` (see below).
 
@@ -129,7 +130,38 @@ After restarting, open `http://localhost:8085`. To override a file setting for o
 
 See the [configuration reference](config/assets/server-reference.conf) for more settings.
 
+### Network access
+
+Koma listens on `127.0.0.1` by default, so only this computer can reach it. Without authentication it ignores any other address, prints a warning and stays on this computer. To open it to your home network, stop Koma and set these keys in `server.conf`:
+
+```hocon
+server.ip = "0.0.0.0"
+server.authMode = BASIC_AUTH
+server.authUsername = "your-name"
+server.authPassword = "a-long-password"
+```
+
+Traffic is plain HTTP. Do not expose the port to the internet without an HTTPS reverse proxy.
+
+Optional keys, which can only be changed in `server.conf`:
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `server.trustedOrigins` | `[]` | Origins of other web clients or reverse proxies allowed to call the API, such as `["https://koma.example.org"]` |
+| `server.extensionPrivateHosts` | `[]` | Private hosts WebAssembly extensions may contact, such as `["192.168.1.10"]` for a self-hosted Komga |
+| `server.allowExternalExtensions` | `false` | Allow uploading APK or JAR extension files, which run unsandboxed Java code |
+
+In `UI_LOGIN` mode, the built-in admin account uses `authUsername` and `authPassword`.
+
 ### Docker
+
+The container listens on every interface, so it needs authentication. Without it, the published port does not answer and `docker logs` shows a warning. Add these arguments after the image name in the commands below, or put the same keys in `/data/server.conf`:
+
+```bash
+  -Dsuwayomi.tachidesk.config.server.authMode=BASIC_AUTH \
+  -Dsuwayomi.tachidesk.config.server.authUsername=your-name \
+  -Dsuwayomi.tachidesk.config.server.authPassword=a-long-password
+```
 
 Koma runs as `koma` (UID/GID `999:999`) and writes to `/data`. A named volume works with both rootful and rootless Docker.
 

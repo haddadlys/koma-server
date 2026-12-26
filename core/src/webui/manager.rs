@@ -25,6 +25,8 @@ use crate::lifecycle::TaskScope;
 use crate::server::{SharedWebRoot, WebRoot, clear_asset_cache};
 
 pub const BUNDLED_WEBUI_TAG: &str = "r3617";
+pub(super) const BUNDLED_WEBUI_SHA256: &str =
+    "286374852ee593a85726c63fdd179f00baa7ff17918cdb112247468ceaf9d5b9";
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
@@ -64,7 +66,7 @@ fn channel_setting(config: &ServerConfig) -> WebUiChannel {
         .get_json("webUIChannel")
         .as_ref()
         .and_then(Value::as_str)
-        .map_or(WebUiChannel::Stable, WebUiChannel::from_name)
+        .map_or(WebUiChannel::Bundled, WebUiChannel::from_name)
 }
 
 fn flavor_setting(config: &ServerConfig) -> WebUiFlavor {

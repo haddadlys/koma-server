@@ -8,6 +8,7 @@ use crate::config::ServerConfig;
 use crate::graphql::auth::UserPermission;
 use crate::graphql::context::{db_connection, gql_user, require_user_id};
 use crate::graphql::directives::RequireAuth;
+use crate::server::exposure;
 use crate::source::SourceRegistry;
 use crate::user::settings;
 
@@ -57,6 +58,9 @@ impl SettingsMutationRoot {
         drop(settings);
         let mut validation_errors = settings::settings_validate_values(&values, Some(true));
         validation_errors.extend(settings::validate_values(&values, Some(true)));
+        if let Some(config) = ctx.data_opt::<Arc<ServerConfig>>() {
+            validation_errors.extend(exposure::setting_errors(config, &values));
+        }
         if !validation_errors.is_empty() {
             return Err(Error::new(format!(
                 "Validation errors: {}",
@@ -107,7 +111,7 @@ async fn change_settings(
         if let Some(config) = config {
             settings::with_host_refresh(config, sources, || match values {
                 Some(values) => settings::settings_update_all(config, values),
-                None => config.reset(),
+                None => exposure::reset_keeping_access(config),
             })
             .map_err(|err| crate::user::Error::InvalidValue(err.to_string()))?;
         }
@@ -115,5 +119,10 @@ async fn change_settings(
     })
     .await
     .map_err(|err| Error::new(err.to_string()))?;
+    if let Some(config) = config {
+        crate::user::admin::sync_builtin_admin(&conn, config)
+            .await
+            .map_err(|err| Error::new(err.to_string()))?;
+    }
     Ok(Box::new(load_settings(&conn, config, user_id).await))
 }

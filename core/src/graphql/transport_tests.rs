@@ -617,13 +617,13 @@ async fn ws_session_drop_cancels_active_subscriptions() {
                         .on_upgrade(move |socket| async move {
                             let task = tokio::spawn(super::ws::run_ws_session(
                                 socket,
-                                headers,
                                 state,
                                 protocol,
                                 super::auth::UserType::Admin {
                                     id: 1,
                                     roles: vec![],
                                 },
+                                None,
                             ));
                             let rx = cancel_rx.lock().await.take();
                             if let Some(rx) = rx {

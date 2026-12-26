@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod backfill;
 pub mod bcrypt;
 pub mod code;

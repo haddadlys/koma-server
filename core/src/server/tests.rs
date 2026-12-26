@@ -145,11 +145,16 @@ async fn deps_with(props: &[(&str, &str)], web_root: Option<WebRoot>) -> ServerD
         localization: Arc::new(Localization::initialize().expect("localization loads")),
         sessions: Arc::new(SessionStore::default()),
         web_root: Arc::new(arc_swap::ArcSwapOption::from(web_root.map(Arc::new))),
+        throttle: Arc::default(),
     }
 }
 
 async fn plain_deps() -> ServerDeps {
     deps_with(&[], None).await
+}
+
+async fn trusting_deps() -> ServerDeps {
+    deps_with(&[("trustedOrigins", "[\"http://example.test\"]")], None).await
 }
 
 fn app(deps: &ServerDeps) -> Router {
@@ -270,7 +275,7 @@ async fn assert_preflight(path: &str) {
         .header("origin", "http://example.test")
         .body(Body::empty())
         .expect("request builds");
-    let sent = send(app(&plain_deps().await), request).await;
+    let sent = send(app(&trusting_deps().await), request).await;
     assert_eq!(sent.status, StatusCode::OK);
     assert_eq!(sent.header("access-control-allow-headers"), "content-type");
     assert_eq!(sent.header("access-control-allow-methods"), "POST");
@@ -292,7 +297,7 @@ async fn cors_preflight_matches_recorded_cases() {
 
 #[tokio::test]
 async fn unknown_api_paths_return_not_found_text() {
-    let deps = plain_deps().await;
+    let deps = trusting_deps().await;
     for path in ["/api/v1/does-not-exist", "/api/v2/settings/about"] {
         let sent = send(app(&deps), get_request(path)).await;
         assert_eq!(sent.status, StatusCode::NOT_FOUND);
@@ -316,7 +321,7 @@ async fn api_not_found_keeps_cors_origin() {
         .header("origin", "http://example.test")
         .body(Body::empty())
         .expect("request builds");
-    let sent = send(app(&plain_deps().await), request).await;
+    let sent = send(app(&trusting_deps().await), request).await;
     assert_eq!(sent.status, StatusCode::NOT_FOUND);
     assert_eq!(
         sent.header("access-control-allow-origin"),
@@ -329,7 +334,7 @@ async fn api_not_found_keeps_cors_origin() {
 
 #[tokio::test]
 async fn cors_origin_is_added_to_matched_api_routes() {
-    let deps = plain_deps().await;
+    let deps = trusting_deps().await;
     let router = Router::new()
         .route(
             "/api/v1/settings/about",
@@ -934,6 +939,7 @@ async fn web_root_hot_reloads_after_serve() {
         localization: Arc::new(Localization::initialize().expect("localization loads")),
         sessions: Arc::new(SessionStore::default()),
         web_root: manager.web_root(),
+        throttle: Arc::default(),
     };
 
     assert_eq!(
@@ -1021,4 +1027,185 @@ async fn opds_xml_compresses_and_small_json_skips_compression() {
     let small_response = router.oneshot(small_req).await.expect("infallible");
     assert_eq!(small_response.status(), StatusCode::OK);
     assert!(small_response.headers().get("content-encoding").is_none());
+}
+
+fn with_headers(path: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    let mut request = get_request(path);
+    for (name, value) in headers {
+        request.headers_mut().insert(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).expect("name"),
+            value.parse().expect("value"),
+        );
+    }
+    request
+}
+
+fn basic(user: &str, password: &str) -> String {
+    format!("Basic {}", STANDARD.encode(format!("{user}:{password}")))
+}
+
+const API: &str = "/api/v1/missing";
+
+#[tokio::test]
+async fn foreign_origins_are_refused_on_the_api() {
+    let deps = plain_deps().await;
+    for origin in [
+        "http://evil.test",
+        "null",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1.evil.test:4567",
+        "http://user@127.0.0.1:4567",
+        "ftp://127.0.0.1:4567",
+    ] {
+        let request = with_headers(API, &[("host", "127.0.0.1:4567"), ("origin", origin)]);
+        let sent = send(app(&deps), request).await;
+        assert_eq!(sent.status, StatusCode::FORBIDDEN, "{origin}");
+        assert_eq!(sent.header("access-control-allow-origin"), "", "{origin}");
+    }
+    for (host, origin) in [
+        ("127.0.0.1:4567", "http://127.0.0.1:4567"),
+        ("localhost:4567", "http://localhost:4567"),
+        ("[::1]:4567", "http://[::1]:4567"),
+    ] {
+        let request = with_headers(API, &[("host", host), ("origin", origin)]);
+        assert_eq!(
+            send(app(&deps), request).await.status,
+            StatusCode::NOT_FOUND,
+            "{origin}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn foreign_preflight_and_websocket_are_refused() {
+    let deps = plain_deps().await;
+    let mut preflight = with_headers(
+        "/api/graphql",
+        &[("host", "127.0.0.1:4567"), ("origin", "http://evil.test")],
+    );
+    *preflight.method_mut() = Method::OPTIONS;
+    let sent = send(app(&deps), preflight).await;
+    assert_eq!(sent.status, StatusCode::FORBIDDEN);
+    assert_eq!(sent.header("access-control-allow-origin"), "");
+    let socket = with_headers(
+        "/api/graphql",
+        &[
+            ("host", "127.0.0.1:4567"),
+            ("origin", "http://evil.test"),
+            ("upgrade", "websocket"),
+        ],
+    );
+    assert_eq!(send(app(&deps), socket).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn unknown_host_names_are_refused_without_authentication() {
+    let deps = plain_deps().await;
+    let rebound = &[
+        ("host", "evil.test:4567"),
+        ("origin", "http://evil.test:4567"),
+        ("x-forwarded-host", "127.0.0.1:4567"),
+    ];
+    for path in ["/", API] {
+        let sent = send(app(&deps), with_headers(path, rebound)).await;
+        assert_eq!(sent.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let trusted = deps_with(&[("trustedOrigins", "[\"https://koma.home\"]")], None).await;
+    let request = with_headers(
+        API,
+        &[("host", "koma.home"), ("origin", "https://koma.home")],
+    );
+    assert_eq!(
+        send(app(&trusted), request).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let locked = deps_with(
+        &[
+            ("authMode", "BASIC_AUTH"),
+            ("authUsername", "me"),
+            ("authPassword", "secret"),
+        ],
+        None,
+    )
+    .await;
+    let request = with_headers(
+        API,
+        &[
+            ("host", "koma.home"),
+            ("authorization", &basic("me", "secret")),
+        ],
+    );
+    assert_eq!(
+        send(app(&locked), request).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn basic_auth_exempts_only_the_exact_public_pages() {
+    let deps = deps_with(
+        &[
+            ("authMode", "BASIC_AUTH"),
+            ("authUsername", "me"),
+            ("authPassword", "secret"),
+        ],
+        None,
+    )
+    .await;
+    for path in [
+        "/api/opds/v1.2/genre/login.html",
+        "/api/v1/extension/icon/manifest.json",
+        "/api/site.webmanifest",
+        "/xlogin.html",
+    ] {
+        assert_eq!(
+            send(app(&deps), get_request(path)).await.status,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        send(app(&deps), get_request("/login.html")).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn empty_configured_credentials_never_authenticate() {
+    let deps = deps_with(&[("authMode", "BASIC_AUTH")], None).await;
+    let request = with_headers(API, &[("authorization", &basic("", ""))]);
+    assert_eq!(
+        send(app(&deps), request).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn repeated_wrong_basic_passwords_are_delayed() {
+    let deps = deps_with(
+        &[
+            ("authMode", "BASIC_AUTH"),
+            ("authUsername", "me"),
+            ("authPassword", "secret"),
+        ],
+        None,
+    )
+    .await;
+    let wrong = || with_headers(API, &[("authorization", &basic("me", "wrong"))]);
+    for _ in 0..5 {
+        assert_eq!(
+            send(app(&deps), wrong()).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let blocked = send(app(&deps), wrong()).await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(blocked.header("retry-after"), "1");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let right = with_headers(API, &[("authorization", &basic("me", "secret"))]);
+    assert_eq!(send(app(&deps), right).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(app(&deps), wrong()).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 }

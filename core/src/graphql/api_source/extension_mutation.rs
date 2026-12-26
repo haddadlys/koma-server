@@ -302,10 +302,19 @@ impl ExtensionMutationRoot {
         crate::graphql::errors::nullable_field(
             ctx,
             async {
+                let allowed = ctx
+                    .data_opt::<Arc<ServerConfig>>()
+                    .and_then(|config| config.bool_value("allowExternalExtensions"))
+                    .unwrap_or(false);
                 let upload = input
                     .extension_file
                     .value(ctx)
                     .map_err(|err| Error::new(format!("Invalid upload: {err}")))?;
+                if !allowed {
+                    return Err(Error::new(
+                        "Installing extension files is disabled. Set server.allowExternalExtensions = true in server.conf to allow it",
+                    ));
+                }
                 let Some((registry, dir)) = ctx
                     .data_opt::<Arc<SourceRegistry>>()
                     .map(Arc::as_ref)

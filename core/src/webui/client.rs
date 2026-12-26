@@ -13,6 +13,8 @@ use super::web_interface::{
     extract_download, local_md5_sum, parse_mapping, parse_release_tag, update_availability,
 };
 
+use super::manager::{BUNDLED_WEBUI_SHA256, BUNDLED_WEBUI_TAG};
+
 const MAX_RETRIES: u32 = 3;
 const CACHE_DURATION: Duration = Duration::from_mins(5);
 const DOWNLOAD_WRITE_BUFFER: usize = 64 * 1024;
@@ -339,6 +341,18 @@ impl WebUiClient {
     ) -> Result<(), Error> {
         self.stream_zip_to_file(flavor, version, zip_path, on_progress)
             .await?;
+        if self.endpoints.is_none() && flavor.is_default() && version == BUNDLED_WEBUI_TAG {
+            let path = zip_path.to_path_buf();
+            let actual = tokio::task::spawn_blocking(move || {
+                std::fs::read(path).map(|bytes| crate::extension::install::sha256_hex(&bytes))
+            })
+            .await
+            .map_err(|error| Error::Io(std::io::Error::other(error)))??;
+            if actual != BUNDLED_WEBUI_SHA256 {
+                let _ = tokio::fs::remove_file(zip_path).await;
+                return Err(Error::InvalidDownload);
+            }
+        }
         let zip_owned = zip_path.to_path_buf();
         let stage_owned = staging_dir.to_path_buf();
         let extract_result =

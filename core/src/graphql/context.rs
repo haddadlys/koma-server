@@ -11,6 +11,7 @@ use super::auth::UserType;
 use super::loaders::LoaderDb;
 use crate::db;
 use crate::graphql::in_ids::bound_ids;
+use crate::server::LoginGuard;
 use crate::source::SourceRegistry;
 use crate::track::Trackers;
 
@@ -58,6 +59,7 @@ pub struct GraphQLContext {
     pub uploads: UploadStore,
     pub sources: Option<Arc<SourceRegistry>>,
     pub trackers: Option<Arc<Trackers>>,
+    pub login_guard: Option<LoginGuard>,
 }
 
 impl GraphQLContext {
@@ -69,6 +71,7 @@ impl GraphQLContext {
             uploads: UploadStore::new(),
             sources: None,
             trackers: None,
+            login_guard: None,
         }
     }
 
@@ -80,12 +83,19 @@ impl GraphQLContext {
             uploads,
             sources: None,
             trackers: None,
+            login_guard: None,
         }
     }
 
     #[must_use]
     pub fn with_sources(mut self, sources: Option<Arc<SourceRegistry>>) -> Self {
         self.sources = sources;
+        self
+    }
+
+    #[must_use]
+    pub fn with_login_guard(mut self, guard: Option<LoginGuard>) -> Self {
+        self.login_guard = guard;
         self
     }
 

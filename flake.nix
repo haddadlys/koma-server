@@ -93,6 +93,12 @@
                 description = "TCP port to listen on.";
               };
 
+              address = lib.mkOption {
+                type = lib.types.str;
+                default = "127.0.0.1";
+                description = "IP address to listen on. Anything other than loopback requires authMode, authUsername and authPassword in server.conf.";
+              };
+
               dataDir = lib.mkOption {
                 type = lib.types.path;
                 default = "/var/lib/koma-server";
@@ -121,6 +127,7 @@
                       (lib.getExe cfg.package)
                       "-Dsuwayomi.tachidesk.config.server.rootDir=${cfg.dataDir}"
                       "-Dsuwayomi.tachidesk.config.server.port=${toString cfg.port}"
+                      "-Dsuwayomi.tachidesk.config.server.ip=${cfg.address}"
                       "-Dsuwayomi.tachidesk.config.server.initialOpenInBrowserEnabled=false"
                     ]
                     ++ cfg.extraArgs

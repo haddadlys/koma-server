@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_graphql::futures_util::FutureExt;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, rejection::WebSocketUpgradeRejection};
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
-use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -28,40 +28,6 @@ const FORM_UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'*')
     .remove(b'_');
 
-fn valid_origin(headers: &HeaderMap) -> bool {
-    let mut origins = headers.get_all(ORIGIN).iter();
-    let Some(value) = origins.next() else {
-        return true;
-    };
-    let Some(origin) = value.to_str().ok().and_then(|s| url::Url::parse(s).ok()) else {
-        return false;
-    };
-    if origins.next().is_some()
-        || !matches!(origin.scheme(), "http" | "https")
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.path() != "/"
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-    {
-        return false;
-    }
-    [headers.get(HOST), headers.get("x-forwarded-host")]
-        .into_iter()
-        .flatten()
-        .filter_map(|h| h.to_str().ok()?.parse::<axum::http::uri::Authority>().ok())
-        .any(|host| {
-            !host.as_str().contains('@')
-                && origin
-                    .host_str()
-                    .is_some_and(|s| host.host().eq_ignore_ascii_case(s))
-                && host.port_u16().map_or_else(
-                    || origin.port().is_none(),
-                    |port| Some(port) == origin.port_or_known_default(),
-                )
-        })
-}
-
 pub async fn webview(
     State(deps): State<Arc<RestDeps>>,
     resolved: Option<Extension<ResolvedUser>>,
@@ -72,7 +38,7 @@ pub async fn webview(
 ) -> Result<Response, RestError> {
     let mode = auth_mode(&deps.config);
     if let Ok(upgrade) = ws {
-        if !valid_origin(&headers) {
+        if !crate::server::origin::origin_allowed(&deps.config, &headers, &uri) {
             return Ok(StatusCode::FORBIDDEN.into_response());
         }
         let authorized = match mode {

@@ -157,7 +157,31 @@ fn unreachable() -> WebUiEndpoints {
 }
 
 fn config_in(dir: &Path) -> Arc<ServerConfig> {
-    Arc::new(ServerConfig::open(dir, HashMap::new()).unwrap())
+    let config = ServerConfig::open(dir, HashMap::new()).unwrap();
+    if config.string_value("webUIChannel").as_deref() == Some("BUNDLED") {
+        config
+            .set("webUIChannel", &serde_json::json!("STABLE"))
+            .unwrap();
+        config
+            .set("webUIUpdateCheckInterval", &serde_json::json!(23.0))
+            .unwrap();
+    }
+    Arc::new(config)
+}
+
+#[test]
+fn defaults_pin_the_web_ui_and_do_not_update_by_themselves() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = ServerConfig::open(dir.path(), HashMap::new()).unwrap();
+    assert_eq!(
+        config.string_value("webUIChannel").as_deref(),
+        Some("BUNDLED")
+    );
+    assert_eq!(
+        config.get_json("webUIUpdateCheckInterval"),
+        Some(serde_json::json!(0.0))
+    );
+    assert_eq!(config.bool_value("kcefEnabled"), Some(false));
 }
 
 fn manager_from(

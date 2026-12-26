@@ -128,10 +128,11 @@ pub fn browser_launch(config: &ServerConfig) -> Option<BrowserLaunch> {
     if !flag(config, "initialOpenInBrowserEnabled") || !flag(config, "webUIEnabled") {
         return None;
     }
-    let raw_ip = text(config, "ip");
-    let host = match raw_ip.trim() {
-        "" | "0.0.0.0" => "127.0.0.1",
-        other => other,
+    let host = match crate::server::exposure::bind_ip(config) {
+        Ok(ip) if ip.is_unspecified() => "127.0.0.1".to_owned(),
+        Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+        Ok(std::net::IpAddr::V4(ip)) => ip.to_string(),
+        Err(_) => return None,
     };
     let port = integer(config, "port")
         .and_then(|value| u16::try_from(value).ok())
@@ -158,6 +159,7 @@ pub fn browser_launch(config: &ServerConfig) -> Option<BrowserLaunch> {
 
 pub struct Running {
     pub router: Router,
+    pub ip: std::net::IpAddr,
     pub downloads: Arc<DownloadQueue>,
     pub port: u16,
     pub database: Arc<Database>,
@@ -420,6 +422,7 @@ struct Services {
     cache_dir: Arc<CacheDir>,
     files: TemporaryFileStorage,
     sessions: Arc<SessionStore>,
+    throttle: Arc<crate::server::LoginThrottle>,
     localization: Arc<Localization>,
     http: reqwest::Client,
     layout: Layout,
@@ -627,6 +630,7 @@ impl Services {
             cache_dir,
             files: boot.files,
             sessions: Arc::new(SessionStore::new(SESSION_IDLE)),
+            throttle: Arc::default(),
             localization: Arc::new(boot.localization),
             trackers,
             db,
@@ -676,6 +680,7 @@ impl Services {
             localization: Arc::clone(&self.localization),
             sessions: Arc::clone(&self.sessions),
             web_root: Arc::clone(&self.web_root),
+            throttle: Arc::clone(&self.throttle),
         }
     }
 
@@ -737,11 +742,19 @@ impl Services {
         wrap(routes, server)
     }
 
-    fn into_running(self) -> Running {
+    fn into_running(self, ip: std::net::IpAddr) -> Running {
         let port = integer(&self.config, "port")
             .and_then(|value| u16::try_from(value).ok())
             .unwrap_or(DEFAULT_PORT);
         let router = nested(self.api(), &text(&self.config, "webUISubpath"));
+        let router = if ip.is_loopback() {
+            router
+        } else {
+            router.layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&self.config),
+                crate::server::exposure::require_auth,
+            ))
+        };
         let browser_launch = browser_launch(&self.config);
         let global_update_interval = number(&self.config, "globalUpdateInterval");
         let shutdown = ShutdownControl {
@@ -767,6 +780,7 @@ impl Services {
         };
         Running {
             router,
+            ip,
             downloads: self.downloads,
             port,
             database: self.db,
@@ -943,10 +957,11 @@ fn spawn_extension_store_sync(
 }
 
 pub async fn start(settings: Overrides) -> Result<Running, BootError> {
-    Ok(build_services(settings).await?.into_running())
+    let (services, ip) = build_services(settings).await?;
+    Ok(services.into_running(ip))
 }
 
-async fn build_services(settings: Overrides) -> Result<Services, BootError> {
+async fn build_services(settings: Overrides) -> Result<(Services, std::net::IpAddr), BootError> {
     let root = config::root_dir(&settings);
     let (migration_prefs, version) = migrations(&root)?;
     if version < BACKFILL_SAVED {
@@ -954,6 +969,10 @@ async fn build_services(settings: Overrides) -> Result<Services, BootError> {
     }
     let config =
         Arc::new(ServerConfig::open(&root, settings).map_err(|error| fail("server.conf", error))?);
+    let (ip, warning) = crate::server::exposure::listen_ip(&config).map_err(BootError)?;
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
     let layout = Layout::new(&root, &config);
     layout.create_dirs()?;
     let browser = webview(&layout, &config)?;
@@ -975,6 +994,9 @@ async fn build_services(settings: Overrides) -> Result<Services, BootError> {
     if version < MIGRATIONS_DONE {
         apply_backfill(&root, &db, migration_prefs).await?;
     }
+    crate::user::admin::sync_builtin_admin(&conn(&db).await?, &config)
+        .await
+        .map_err(|error| fail("applying authUsername and authPassword", error))?;
     extensions
         .register(&db, &registry)
         .await
@@ -995,7 +1017,8 @@ async fn build_services(settings: Overrides) -> Result<Services, BootError> {
         jwt,
         files,
     };
-    Services::build(db, config, layout, sources, boot, http_token, bg).await
+    let services = Services::build(db, config, layout, sources, boot, http_token, bg).await?;
+    Ok((services, ip))
 }
 
 async fn conn(db: &Database) -> Result<crate::db::Connection, BootError> {
@@ -1201,9 +1224,9 @@ mod tests {
         use tower::ServiceExt;
 
         let root = tempfile::tempdir().unwrap();
-        let services = build_services(settings_for(root.path())).await.unwrap();
+        let (services, ip) = build_services(settings_for(root.path())).await.unwrap();
         let browser = Arc::clone(&services.browser);
-        let running = services.into_running();
+        let running = services.into_running(ip);
         for enabled in [false, true] {
             let query = format!(
                 "mutation {{ setSettings(input: {{ settings: {{ kcefEnabled: {enabled} }} }}) {{ settings {{ kcefEnabled }} }} }}"

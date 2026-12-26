@@ -379,6 +379,7 @@ async fn webview_simple_login_accepts_authenticated_page() {
         localization: Arc::clone(&deps.localization),
         sessions: Arc::default(),
         web_root: Arc::default(),
+        throttle: Arc::default(),
     };
     let session = Session::load(Arc::clone(&server.sessions), None);
     session.set("logged-in", "reader");
@@ -404,6 +405,7 @@ async fn webview_ws_checks_browser_origin() {
         localization: Arc::clone(&deps.localization),
         sessions: Arc::default(),
         web_root: Arc::default(),
+        throttle: Arc::default(),
     };
     let addr = serve(wrap(rest_router(deps), server)).await;
     let url = format!("ws://{addr}/api/v1/webview");
@@ -471,6 +473,7 @@ async fn webview_ws_authenticates_ui_simple_and_basic_login() {
             localization: Arc::clone(&deps.localization),
             sessions: Arc::default(),
             web_root: Arc::default(),
+            throttle: Arc::default(),
         };
         let addr = serve(wrap(rest_router(deps), server.clone())).await;
         let url = format!("ws://{addr}/api/v1/webview");

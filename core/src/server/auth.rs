@@ -1,4 +1,4 @@
-use axum::http::header::{LOCATION, WWW_AUTHENTICATE};
+use axum::http::header::{LOCATION, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
@@ -45,7 +45,7 @@ pub fn basic_valid(deps: &ServerDeps, headers: &HeaderMap) -> bool {
             .config
             .with_str("authPassword", |expected| expected == password)
             .unwrap_or(password.is_empty());
-        user_ok && password_ok
+        user_ok && password_ok && !user.is_empty() && !password.is_empty()
     })
 }
 
@@ -56,7 +56,7 @@ pub fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_
         }
         return basic_gate(input.mode, input.basic_valid);
     }
-    if !requires_authentication(input.method, input.path) {
+    if !requires_authentication(input.method, input.path, input.subpath) {
         return Gate::Continue(Vec::new());
     }
     if input.mode == AuthMode::SimpleLogin && !cookie_valid(deps, session) && !input.api {
@@ -68,10 +68,10 @@ pub fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_
     Gate::Continue(csrf_cookie(input.mode, session, input.subpath))
 }
 
-fn requires_authentication(method: &Method, path: &str) -> bool {
-    let is_manifest = ["site.webmanifest", "manifest.json", "login.html"]
+fn requires_authentication(method: &Method, path: &str, subpath: &str) -> bool {
+    let is_manifest = ["/site.webmanifest", "/manifest.json", "/login.html"]
         .iter()
-        .any(|name| path.ends_with(*name));
+        .any(|name| path == *name || path == webui::maybe_add_as_prefix(subpath, name));
     let is_page_icon = path.strip_prefix('/').is_some_and(|rest| {
         !rest.contains('/')
             && [".png", ".jpg", ".ico"]
@@ -103,6 +103,18 @@ fn redirect_to_login(path: &str, query: Option<&str>, subpath: &str) -> Gate {
     let login = webui::maybe_add_as_prefix(subpath, "/login.html");
     let location = format!("{login}?redirect={target}");
     Gate::Respond((StatusCode::SEE_OTHER, [(LOCATION, location)]).into_response())
+}
+
+#[must_use]
+pub fn too_many_attempts(wait: std::time::Duration) -> Response {
+    let mut response = text(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many failed logins, try again later".to_owned(),
+    );
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
+    response
 }
 
 fn unauthorized() -> Gate {

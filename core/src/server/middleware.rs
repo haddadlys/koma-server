@@ -1,6 +1,7 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{ALLOW, AUTHORIZATION, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -8,9 +9,14 @@ use axum::response::{IntoResponse, Response};
 
 use super::auth::{self, Gate, GateInput, is_api};
 use super::jetty;
-use super::request::{cookie, cookie_str, header_str, is_websocket_upgrade, query_value};
-use super::unmatched;
-use super::{BasicAuthValid, CsrfCheck, ResolvedUser, ServerDeps, ServerError, Session, cors};
+use super::request::{
+    basic_credentials, cookie, cookie_str, header_str, is_websocket_upgrade, query_value,
+};
+use super::{
+    BasicAuthValid, CsrfCheck, LoginGuard, LoginScope, ResolvedUser, ServerDeps, ServerError,
+    Session, cors,
+};
+use super::{exposure, origin, unmatched};
 use crate::db;
 use crate::user::jwt::{AuthMode, auth_mode, token_from_request, verify_jwt, verify_jwt_cached};
 use crate::user::role::UserType;
@@ -29,8 +35,17 @@ pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next:
         let uri = jetty::request_uri(request.headers(), request.uri());
         return jetty::ambiguous_separator(&uri);
     }
+    if !exposure::config_auth_configured(&deps.config)
+        && !origin::host_allowed(&deps.config, request.headers(), request.uri())
+    {
+        return forbidden("Host is not allowed. Add its origin to server.trustedOrigins");
+    }
     let subpath = deps.subpath();
     let api = is_api(&subpath, request.uri().path());
+    let is_ws = is_websocket_upgrade(request.headers());
+    if (api || is_ws) && !origin::origin_allowed(&deps.config, request.headers(), request.uri()) {
+        return forbidden("Origin is not allowed. Add it to server.trustedOrigins");
+    }
     let origin = request.headers().get(ORIGIN).cloned();
     if *request.method() == Method::OPTIONS
         && api
@@ -43,8 +58,17 @@ pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next:
         cookie_str(request.headers(), "JSESSIONID"),
     );
     let mode = auth_mode(&deps.config);
-    let basic_valid = auth::basic_valid(&deps, request.headers());
-    let is_ws = is_websocket_upgrade(request.headers());
+    let guard = LoginGuard::new(
+        Arc::clone(&deps.throttle),
+        request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| addr.ip()),
+    );
+    let basic_valid = match check_basic(&deps, mode, &guard, &mut request) {
+        Ok(valid) => valid,
+        Err(response) => return response,
+    };
     let gate_input = GateInput {
         method: request.method(),
         path: request.uri().path(),
@@ -88,8 +112,38 @@ pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next:
     extensions.insert(ResolvedUser(user));
     extensions.insert(BasicAuthValid(basic_valid));
     extensions.insert(csrf);
+    extensions.insert(guard);
     let response = next.run(request).await;
     finalize(response, meta, &session)
+}
+
+fn forbidden(message: &str) -> Response {
+    ServerError::Forbidden(message.to_owned()).into_response()
+}
+
+fn check_basic(
+    deps: &ServerDeps,
+    mode: AuthMode,
+    guard: &LoginGuard,
+    request: &mut Request,
+) -> Result<bool, Response> {
+    if mode == AuthMode::None || basic_credentials(request.headers()).is_none() {
+        return Ok(false);
+    }
+    if let Some(wait) = guard.blocked(LoginScope::Basic) {
+        if mode == AuthMode::BasicAuth {
+            return Err(auth::too_many_attempts(wait));
+        }
+        request.headers_mut().remove(AUTHORIZATION);
+        return Ok(false);
+    }
+    let valid = auth::basic_valid(deps, request.headers());
+    if valid {
+        guard.success(LoginScope::Basic);
+    } else {
+        let _ = guard.attempt(LoginScope::Basic);
+    }
+    Ok(valid)
 }
 
 async fn resolve_user(

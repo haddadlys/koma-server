@@ -1,12 +1,15 @@
 mod auth;
 mod cors;
 mod error;
+pub(crate) mod exposure;
 mod extensions;
 mod jetty;
 mod login;
 mod middleware;
+pub(crate) mod origin;
 mod request;
 mod session;
+mod throttle;
 pub(crate) mod unmatched;
 
 #[cfg(test)]
@@ -34,6 +37,7 @@ pub use extensions::{BasicAuthValid, CsrfCheck, ResolvedUser};
 pub use request::{basic_credentials, cookie, url_encode};
 pub(crate) use request::{header_str, is_websocket_upgrade};
 pub use session::{Session, SessionStore};
+pub use throttle::{LoginGuard, LoginThrottle, Scope as LoginScope};
 pub use unmatched::clear_asset_cache;
 
 pub type SharedWebRoot = Arc<ArcSwapOption<WebRoot>>;
@@ -56,6 +60,7 @@ pub struct ServerDeps {
     pub localization: Arc<Localization>,
     pub sessions: Arc<SessionStore>,
     pub web_root: SharedWebRoot,
+    pub throttle: Arc<LoginThrottle>,
 }
 
 impl ServerDeps {

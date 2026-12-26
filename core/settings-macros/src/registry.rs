@@ -2,7 +2,7 @@ use super::{Backup, Field, Scope};
 use quote::quote;
 
 settings! {
-    ip: String = "0.0.0.0", "ip", Server, Export(1) validate(ip_address);
+    ip: String = "127.0.0.1", "ip", Server, Export(1) validate(ip_address);
     port: i32 = 4567, "port", Server, Export(2) validate(|value| int_range(value, 1, 65_535));
     socks_proxy_enabled: bool = false, "socksProxyEnabled", Server, Both(3);
     socks_proxy_version: i32 = 5, "socksProxyVersion", Server, Both(4) validate(|value| int_range(value, 4, 5));
@@ -15,7 +15,7 @@ settings! {
     web_ui_interface: WebUIInterface = "browser", "webUIInterface", Server, Both(9);
     electron_path: String = "", "electronPath", Server, Export(10) validate(path_exists);
     web_ui_channel: WebUIChannel = "bundled", "webUIChannel", Server, Both(11);
-    web_ui_update_check_interval: f64 = 23.0, "webUIUpdateCheckInterval", Server, Both(12) validate(|value| disableable_double_range(value, 0.0, 23.0));
+    web_ui_update_check_interval: f64 = 0.0, "webUIUpdateCheckInterval", Server, Both(12) validate(|value| disableable_double_range(value, 0.0, 23.0));
     download_as_cbz: bool = false, "downloadAsCbz", Server, Both(13);
     downloads_path: String = "", "downloadsPath", Server, Export(14) validate(path_exists);
     auto_download_new_chapters: bool = false, "autoDownloadNewChapters", User(5), Both(5);

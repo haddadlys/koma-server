@@ -5,10 +5,11 @@ use async_graphql::{Context, Error, InputObject, Object, Result, SimpleObject};
 
 use crate::config::ServerConfig;
 use crate::graphql::auth::{UserPermission, UserRole, UserType as AuthUser};
-use crate::graphql::context::{db_connection, gql_user, require_user_id};
+use crate::graphql::context::{db_connection, gql_context, gql_user, require_user_id};
 use crate::graphql::directives::{RequireAuth, RequirePermissions, RequirePermissionsDirective};
 use crate::graphql::long_as_string::LongString;
 use crate::graphql::types::UserType;
+use crate::server::{LoginGuard, LoginScope};
 use crate::user::role::UserPermission as CoreUserPermission;
 use crate::user::{bcrypt, code, jwt, session};
 
@@ -27,6 +28,27 @@ fn to_core_permission(permission: UserPermission) -> CoreUserPermission {
         UserPermission::ManageExtensionStores => CoreUserPermission::ManageExtensionStores,
         UserPermission::ManageSourcePreferences => CoreUserPermission::ManageSourcePreferences,
         UserPermission::ManageCache => CoreUserPermission::ManageCache,
+    }
+}
+
+fn begin_login(ctx: &Context<'_>) -> Result<Option<LoginGuard>> {
+    let guard = gql_context(ctx)
+        .ok()
+        .and_then(|context| context.login_guard.clone());
+    if let Some(guard) = &guard {
+        guard.attempt(LoginScope::Login).map_err(|wait| {
+            Error::new(format!(
+                "Too many failed logins, try again in {} s",
+                wait.as_secs().max(1)
+            ))
+        })?;
+    }
+    Ok(guard)
+}
+
+fn finish_login(guard: Option<&LoginGuard>) {
+    if let Some(guard) = guard {
+        guard.refund(LoginScope::Login);
     }
 }
 
@@ -196,6 +218,7 @@ impl UserMutationRoot {
         if !matches!(gql_user(ctx)?, AuthUser::Visitor) {
             return Err(Error::new("Cannot login while already logged-in"));
         }
+        let guard = begin_login(ctx)?;
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
@@ -222,6 +245,7 @@ impl UserMutationRoot {
         if !bcrypt::verify(&hash, &input.password).await {
             return Err(Error::new("Incorrect username or password."));
         }
+        finish_login(guard.as_ref());
         let tokens = jwt::generate_jwt(&conn, config, &secret.0, user_id)
             .await
             .map_err(|err| Error::new(err.to_string()))?;
@@ -358,12 +382,14 @@ impl UserMutationRoot {
         ctx: &Context<'_>,
         input: RedeemRecoveryCodeInput,
     ) -> Result<RedeemRecoveryCodePayload> {
+        let guard = begin_login(ctx)?;
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
         let redeemed_id = code::redeem_recovery_code(&conn, &input.code, &input.new_password)
             .await
             .map_err(|err| Error::new(err.to_string()))?;
+        finish_login(guard.as_ref());
         let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id)
             .await
             .map_err(|err| Error::new(err.to_string()))?;
@@ -382,6 +408,7 @@ impl UserMutationRoot {
         ctx: &Context<'_>,
         input: RedeemRegistrationCodeInput,
     ) -> Result<RedeemRegistrationCodePayload> {
+        let guard = begin_login(ctx)?;
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
@@ -389,6 +416,7 @@ impl UserMutationRoot {
             code::redeem_registration_code(&conn, &input.code, &input.username, &input.password)
                 .await
                 .map_err(|err| Error::new(err.to_string()))?;
+        finish_login(guard.as_ref());
         let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id)
             .await
             .map_err(|err| Error::new(err.to_string()))?;

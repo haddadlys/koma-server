@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use super::request::{config_string, form_pairs, form_value, header_str, query_value};
-use super::{ServerDeps, ServerError, Session};
+use super::{LoginGuard, LoginScope, ServerDeps, ServerError, Session, auth, exposure};
 use crate::graphql::api_user::info_query::SERVER_VERSION;
 use crate::opds::i18n::FormatArg;
 use crate::webui;
@@ -41,6 +41,7 @@ pub async fn get_login(
 pub async fn post_login(
     State(deps): State<ServerDeps>,
     Extension(session): Extension<Session>,
+    Extension(guard): Extension<LoginGuard>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
     body: Bytes,
@@ -49,11 +50,15 @@ pub async fn post_login(
     let expected = session.get(CSRF_KEY);
     let csrf_ok = expected.is_some() && form_value(&form, "csrf-token") == expected;
     let user = if csrf_ok {
+        if let Err(wait) = guard.attempt(LoginScope::Login) {
+            return Ok(auth::too_many_attempts(wait));
+        }
         credentials(&deps, &form)
     } else {
         None
     };
     if let Some(user) = user {
+        guard.success(LoginScope::Login);
         finish_login(&deps, &session, &user, query.as_deref())
     } else {
         let key = if csrf_ok { LOGIN_FAILED } else { CSRF_EXPIRED };
@@ -64,7 +69,8 @@ pub async fn post_login(
 fn credentials(deps: &ServerDeps, form: &[(String, String)]) -> Option<String> {
     let user = form_value(form, "user")?;
     let password = form_value(form, "pass")?;
-    (user == config_string(&deps.config, "authUsername")
+    (exposure::config_auth_configured(&deps.config)
+        && user == config_string(&deps.config, "authUsername")
         && password == config_string(&deps.config, "authPassword"))
     .then_some(user)
 }

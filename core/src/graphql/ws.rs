@@ -21,6 +21,7 @@ use super::context::{GraphQLContext, attach_request_data};
 use super::errors::HttpErrors;
 use super::http::{GraphQLState, convert_user_type};
 use crate::db;
+use crate::server::LoginGuard;
 use crate::user::jwt::{get_user_from_token, token_from_request};
 
 pub const PROTOCOL_GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
@@ -132,6 +133,7 @@ struct SessionContext<Q, M, S> {
     state: GraphQLState<Q, M, S>,
     protocol: WsProtocol,
     user: UserType,
+    guard: Option<LoginGuard>,
     tx: mpsc::Sender<OutboundEvent>,
     operations: OperationMap,
     next_generation: u64,
@@ -197,19 +199,20 @@ pub fn negotiate_protocol(headers: &HeaderMap) -> WsProtocol {
 
 pub fn handle_ws_upgrade<Q, M, S>(
     upgrade: WebSocketUpgrade,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     state: GraphQLState<Q, M, S>,
     user: UserType,
+    guard: Option<LoginGuard>,
 ) -> Response
 where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
     S: SubscriptionType + 'static,
 {
-    let protocol = negotiate_protocol(&headers);
+    let protocol = negotiate_protocol(headers);
     upgrade
         .protocols([PROTOCOL_GRAPHQL_TRANSPORT_WS, PROTOCOL_GRAPHQL_WS])
-        .on_upgrade(move |socket| run_ws_session(socket, headers, state, protocol, user))
+        .on_upgrade(move |socket| run_ws_session(socket, state, protocol, user, guard))
 }
 
 fn spawn_writer(
@@ -238,10 +241,10 @@ fn spawn_writer(
 
 pub(crate) async fn run_ws_session<Q, M, S>(
     socket: WebSocket,
-    _headers: HeaderMap,
     state: GraphQLState<Q, M, S>,
     protocol: WsProtocol,
     user: UserType,
+    guard: Option<LoginGuard>,
 ) where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
@@ -257,6 +260,7 @@ pub(crate) async fn run_ws_session<Q, M, S>(
             state,
             protocol,
             user: initial_user,
+            guard,
             tx,
             operations: Arc::new(StdMutex::new(HashMap::new())),
             next_generation: 0,
@@ -432,7 +436,8 @@ where
         request,
         GraphQLContext::new(Arc::clone(&session.state.db), session.user.clone())
             .with_sources(session.state.sources.clone())
-            .with_trackers(session.state.trackers.clone()),
+            .with_trackers(session.state.trackers.clone())
+            .with_login_guard(session.guard.clone()),
     );
     let schema = session.state.schema.clone();
     let tx = session.tx.clone();

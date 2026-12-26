@@ -538,7 +538,7 @@ async fn server_settings_query_and_mutations_apply_to_config() {
     .await;
     assert_eq!(
         read["data"]["settings"],
-        json!({"ip": "0.0.0.0", "port": 4567})
+        json!({"ip": "127.0.0.1", "port": 4567})
     );
     let set = run(
         &schema(),
