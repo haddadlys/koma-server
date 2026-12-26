@@ -1,5 +1,6 @@
 [workspace]
 members = ["app", "config", "core", "source-api", "source-host", "track"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -53,6 +54,9 @@ missing_panics_doc = "allow"
 
 [patch."https://github.com/koma-reader/koma-server"]
 suwayomi-source-api = { path = "source-api" }
+
+[patch.crates-io]
+lru = { path = "vendor/lru" }
 
 [profile.release]
 lto = "thin"
